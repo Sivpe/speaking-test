@@ -443,7 +443,7 @@ var recognition = null;
 
 /* ================= Muse the examiner (avatar + voice) ================= */
 /* The examiner is a drawn, animated teacher. The character matches the examiner voice: male voice (Sample 1, Test 2) = male teacher; female voices (Samples 2 and 3) = female teacher. Teacher-made tests use the female teacher. */
-var EXAMINER_MALE_TESTS = { "test2-individual": 1, "test2-pairs": 1, "test3-individual": 1, "test3-pairs": 1 };
+var EXAMINER_MALE_TESTS = { "test2-individual": 1, "test2-pairs": 1, "test3-pairs": 1 };
 function exGender(){ return (window.run && run.test && EXAMINER_MALE_TESTS[run.test.id]) ? "M" : "F"; }
 var voiceOn = lsGet("sp_voice", true) !== false;
 var currentSpeechText = "";
@@ -609,7 +609,7 @@ function speak(text, audioKey){
   if(audioKey){
     var au = $("ex-audio");
     if(au){
-      au.src = "audio/" + audioKey + ".mp3?v=20261209b";
+      au.src = "audio/" + audioKey + ".mp3?v=20261209c";
       au.onplaying = function(){ if(bar) bar.classList.add("speaking"); };
       au.onended = function(){ if(bar) bar.classList.remove("speaking"); };
       au.onerror = function(){ speakTTS(text); };
