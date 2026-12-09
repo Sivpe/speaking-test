@@ -609,7 +609,7 @@ function speak(text, audioKey){
   if(audioKey){
     var au = $("ex-audio");
     if(au){
-      au.src = "audio/" + audioKey + ".mp3";
+      au.src = "audio/" + audioKey + ".mp3?v=20261209b";
       au.onplaying = function(){ if(bar) bar.classList.add("speaking"); };
       au.onended = function(){ if(bar) bar.classList.remove("speaking"); };
       au.onerror = function(){ speakTTS(text); };
