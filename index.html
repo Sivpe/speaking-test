@@ -73,6 +73,16 @@
   .recbtn.recording{animation:pulse 1.2s infinite}
   @keyframes pulse{0%{transform:scale(1)}50%{transform:scale(1.06)}100%{transform:scale(1)}}
   @media (prefers-reduced-motion: reduce){ .recbtn.recording{animation:none} }
+  .micmeter{max-width:440px;margin:14px auto 2px;text-align:left}
+  .micmeter .miclabel{display:flex;justify-content:space-between;font-weight:800;font-size:14px;color:var(--muted);margin-bottom:5px}
+  .mictrack{height:20px;background:var(--card2);border:1.5px solid var(--line);border-radius:99px;overflow:hidden}
+  .micfill{height:100%;width:0%;background:var(--orange);border-radius:99px;transition:width .07s linear}
+  .micfill.good{background:var(--green)}
+  .micfill.loud{background:var(--red)}
+  .micstatus{text-align:center;font-weight:800;font-size:16px;margin-top:7px;min-height:24px;color:var(--muted)}
+  .micstatus.good{color:var(--green)}
+  .micstatus.warn{color:var(--orange)}
+  .micstatus.bad{color:var(--red)}
   .scorebig{font-family:"Baloo 2",sans-serif;font-size:56px;text-align:center;margin:4px 0 0}
   .scorelabel{text-align:center;color:var(--muted);font-weight:700}
   .bars{margin:14px 0}
@@ -691,7 +701,60 @@ function startTest(i){
 function exitRun(){ stopAllTimers(); stopStream(); stopSpeechAudio(); exStop(); run = null; $("examiner").classList.add("hidden");
   $("student-run").classList.add("hidden"); $("student-done").classList.add("hidden"); $("student-home").classList.remove("hidden"); renderTestList(); }
 function stopAllTimers(){ if(recTimer){clearInterval(recTimer); recTimer=null;} if(prepTimer){clearInterval(prepTimer); prepTimer=null;} }
-function stopStream(){ if(mediaStream){ mediaStream.getTracks().forEach(function(t){ t.stop(); }); mediaStream=null; } if(recognition){ try{ recognition.stop(); }catch(e){} recognition=null; } }
+function stopStream(){ stopMicMeter(); if(mediaStream){ mediaStream.getTracks().forEach(function(t){ t.stop(); }); mediaStream=null; } if(recognition){ try{ recognition.stop(); }catch(e){} recognition=null; } }
+/* Live mic level detector under the Record button (Steven, 2026-12-09):
+   reads the SAME stream the recorder uses, so it can never block recording.
+   Shows whether the voice is reaching the mic and if it is loud enough. */
+var micCtx = null, micAnalyser = null, micRAF = null, micPeak = 0, micHeardAt = 0;
+function startMicMeter(stream){
+  stopMicMeter();
+  micPeak = 0; micHeardAt = 0;
+  try{
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if(!AC) return;
+    micCtx = new AC();
+    if(micCtx.state === "suspended") micCtx.resume();
+    micAnalyser = micCtx.createAnalyser();
+    micAnalyser.fftSize = 1024;
+    micCtx.createMediaStreamSource(stream).connect(micAnalyser);
+    var data = new Uint8Array(micAnalyser.fftSize);
+    var tick = function(){
+      if(!micAnalyser) return;
+      micAnalyser.getByteTimeDomainData(data);
+      var sum = 0;
+      for(var i=0;i<data.length;i++){ var v=(data[i]-128)/128; sum += v*v; }
+      var rms = Math.sqrt(sum/data.length);
+      var level = Math.min(100, Math.round(rms*300)); /* student speech ~0.06 quiet, 0.13-0.20 good, 0.30+ very loud */
+      if(level > micPeak) micPeak = level;
+      if(level >= 10 && !micHeardAt) micHeardAt = Date.now();
+      var fill = $("mic-fill"), st = $("mic-status");
+      if(fill && st){
+        fill.style.width = level + "%";
+        var secs = (Date.now()-recStart)/1000;
+        if(level >= 88){ fill.className="micfill loud"; st.className="micstatus bad"; st.textContent="🔴 Very loud — move a little away from the mic."; }
+        else if(level >= 25){ fill.className="micfill good"; st.className="micstatus good"; st.textContent="🟢 Good — your voice is heard clearly."; }
+        else if(level >= 10){ fill.className="micfill"; st.className="micstatus warn"; st.textContent="🟡 Heard, but quiet — speak louder / sit closer."; }
+        else if(secs > 3 && micPeak < 10){ fill.className="micfill"; st.className="micstatus bad"; st.textContent="⚠️ No voice heard yet — check the mic and speak louder."; }
+        else if(micHeardAt){ fill.className="micfill"; st.className="micstatus warn"; st.textContent="🟡 Too quiet now — speak louder."; }
+        else { fill.className="micfill"; st.className="micstatus"; st.textContent="🎙️ Listening… start speaking."; }
+      }
+      micRAF = requestAnimationFrame(tick);
+    };
+    tick();
+  }catch(e){ /* meter is a helper only; recording continues without it */ }
+}
+function stopMicMeter(){
+  if(micRAF){ cancelAnimationFrame(micRAF); micRAF = null; }
+  micAnalyser = null;
+  if(micCtx){ try{ micCtx.close(); }catch(e){} micCtx = null; }
+  var fill = $("mic-fill"), st = $("mic-status");
+  if(fill) fill.style.width = "0%";
+  if(st && micPeak > 0){
+    if(micPeak >= 25){ st.className="micstatus good"; st.textContent="🟢 Voice heard well in that recording."; }
+    else if(micPeak >= 10){ st.className="micstatus warn"; st.textContent="🟡 Voice was quiet — next time speak louder / sit closer."; }
+    else { st.className="micstatus bad"; st.textContent="⚠️ Almost no voice was heard — check the mic, then Redo."; }
+  }
+}
 
 function questionHead(q){
   return '<div class="meta">Question '+(run.qi+1)+' of '+run.test.questions.length+' · '+typeLabel(q.type)+' · '+q.points+' pts</div>'+
@@ -728,6 +791,9 @@ function beginAnswer(){
     '<div id="answer-zone">'+
     (canRecord
       ? '<div class="recwrap"><button class="recbtn" id="rec-btn" onclick="toggleRecord()">● Record</button>'+
+        '<div class="micmeter" id="mic-meter"><div class="miclabel"><span>🎙️ Mic level</span><span>quiet&nbsp;&nbsp;·&nbsp;&nbsp;good&nbsp;&nbsp;·&nbsp;&nbsp;loud</span></div>'+
+        '<div class="mictrack"><div class="micfill" id="mic-fill"></div></div>'+
+        '<div class="micstatus" id="mic-status">Tap Record, then speak — the bar should move.</div></div>'+
         '<p class="sub" id="rec-hint" style="margin-top:10px">Tap, then speak. You have '+q.speak+' seconds.</p></div>'
       : '<div class="note"><b>Tap-to-record is not available in this window.</b> If this page is open inside the Muse app, that window does not pass the microphone to pages inside it. Use <b>Upload a recording</b> or <b>Voice typing</b> below — or download this page (Download tab) and open the file in Chrome, where Record works.</div>')+
     '<div class="row"><button class="btn ghost" onclick="pickUpload()">⬆️ Upload a recording</button>'+
@@ -764,6 +830,7 @@ function startRecording(){
     };
     mediaRecorder.start(250);
     recStart = Date.now();
+    startMicMeter(stream);
     var btn = $("rec-btn"), hint = $("rec-hint");
     if(btn){ btn.textContent = "■ Stop"; btn.classList.add("recording"); }
     recTimer = setInterval(function(){
