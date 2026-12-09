@@ -601,20 +601,27 @@ function stopSpeechAudio(){
   var e = $("examiner"); if(e) e.classList.remove("speaking");
 }
 var currentAudioKey = "";
+var speechToken = 0;
 function speak(text, audioKey){
   currentSpeechText = text; currentAudioKey = audioKey || ""; setBubble(text);
   stopSpeechAudio();
+  var token = ++speechToken;
   if(!voiceOn) return;
   var bar = $("examiner");
   if(audioKey){
     var au = $("ex-audio");
     if(au){
-      au.src = "audio/" + audioKey + ".mp3?v=20261209c";
-      au.onplaying = function(){ if(bar) bar.classList.add("speaking"); };
-      au.onended = function(){ if(bar) bar.classList.remove("speaking"); };
-      au.onerror = function(){ speakTTS(text); };
+      au.src = "audio/" + audioKey + ".mp3?v=20261209d";
+      au.onplaying = function(){ if(token === speechToken && bar) bar.classList.add("speaking"); };
+      au.onended = function(){ if(token === speechToken && bar) bar.classList.remove("speaking"); };
+      au.onerror = function(){ if(token === speechToken) speakTTS(text); };
       var p = au.play();
-      if(p && p.catch) p.catch(function(){ speakTTS(text); });
+      if(p && p.catch) p.catch(function(err){
+        /* AbortError = this playback was interrupted by the next line; never
+           fall back to the robot voice for that. Only a real load failure
+           (handled by onerror above) uses speechSynthesis. */
+        if(err && err.name !== "AbortError" && token === speechToken && au.readyState === 0) speakTTS(text);
+      });
       return;
     }
   }
@@ -654,7 +661,7 @@ function showIntro(){
     '<div class="qprompt" style="text-align:left">' + esc(intro) + '</div>' +
     '<button class="btn orange" style="margin-top:14px" onclick="showQuestion()">Start the test ▶</button></div>';
   setAvatarImgs();
-  speak(intro, run.test.builtin ? run.test.id + "-intro" : "");
+  speak(intro, run.test.id + "-intro");
 }
 function speakQuestion(){
   if(!run) return;
@@ -665,7 +672,7 @@ function speakQuestion(){
   } else {
     text = "Question " + (run.qi + 1) + ". " + cleanForSpeech(q.prompt);
   }
-  speak(text, run.test.builtin ? run.test.id + "-q" + (run.qi + 1) : "");
+  speak(text, run.test.id + "-q" + (run.qi + 1));
 }
 
 function startTest(i){
