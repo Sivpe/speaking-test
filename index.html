@@ -800,7 +800,7 @@ function beginAnswer(){
     '<button class="btn ghost" onclick="toggleVoiceTyping()">⌨️ Use voice typing</button></div>'+
     '<input type="file" id="up-file" accept="audio/*" class="hidden">'+
     '<div id="voice-out"></div>'+
-    '<div id="answer-play" class="hidden"><p class="meta" style="margin-top:12px">Listen to your answer:</p><audio id="ans-audio" controls></audio>'+
+    '<div id="answer-play" class="hidden"><p class="meta" style="margin-top:12px">Listen to your answer:</p><audio id="ans-audio" controls preload="metadata" style="width:100%;max-width:560px;height:44px"></audio>'+
     '<div class="row"><button class="btn ghost" onclick="redoAnswer()">↺ Redo</button>'+
     '<button class="btn orange" id="next-btn" onclick="saveAnswerAndNext()">'+(run.qi >= run.test.questions.length-1 ? "Finish test ✓" : "Done — next question →")+'</button></div></div>'+
     '</div>';
@@ -863,6 +863,87 @@ function blobToDataUrl(blob){
     r.onerror = rej; r.readAsDataURL(blob);
   });
 }
+/* Chrome's MediaRecorder writes WebM with NO duration in the file, so the
+   player shows no total time and cannot seek (Steven, 2026-12-10). Patch the
+   EBML Info/Duration element with the real recorded length; the audio data
+   itself is untouched, so packages stay the same size. Any failure returns
+   the original blob — playback still works, just without seeking. */
+function fixWebmDuration(blob, durationMs){
+  if(!blob || !/webm/i.test(blob.type || "") || !(durationMs > 0)) return Promise.resolve(blob);
+  return blob.arrayBuffer().then(function(buf){
+    var bytes = new Uint8Array(buf);
+    function readId(pos){
+      if(pos >= bytes.length) return null;
+      var first = bytes[pos], len = 1, mask = 0x80;
+      while(len <= 4 && !(first & mask)){ len++; mask >>= 1; }
+      if(len > 4 || pos + len > bytes.length) return null;
+      var id = 0; for(var i=0;i<len;i++) id = id*256 + bytes[pos+i];
+      return { id:id, len:len };
+    }
+    function readSize(pos){
+      if(pos >= bytes.length) return null;
+      var first = bytes[pos], len = 1, mask = 0x80;
+      while(len <= 8 && !(first & mask)){ len++; mask >>= 1; }
+      if(len > 8 || pos + len > bytes.length) return null;
+      var val = first & (mask - 1), unknown = (val === mask - 1);
+      for(var i=1;i<len;i++){ val = val*256 + bytes[pos+i]; if(bytes[pos+i] !== 0xFF) unknown = false; }
+      return { size: unknown ? -1 : val, len:len };
+    }
+    function children(start, end, cb){
+      var pos = start;
+      while(pos < end){
+        var idr = readId(pos); if(!idr) return false;
+        var szr = readSize(pos + idr.len); if(!szr) return false;
+        var dataStart = pos + idr.len + szr.len;
+        var dataEnd = szr.size < 0 ? end : Math.min(end, dataStart + szr.size);
+        if(cb(idr.id, pos, dataStart, dataEnd, szr) === false) return true;
+        if(szr.size < 0) return true;
+        pos = dataEnd;
+      }
+      return true;
+    }
+    var info = null;
+    children(0, bytes.length, function(id, pos, ds, de){
+      if(id === 0x18538067){ /* Segment */
+        children(ds, de, function(id2, pos2, ds2, de2, szr2){
+          if(id2 === 0x1549A966){ info = { pos:pos2, ds:ds2, de:de2, sizeLen:szr2.len, size:szr2.size }; return false; }
+        });
+        return false;
+      }
+    });
+    if(!info || info.size < 0) return blob;
+    var scale = 1000000, durEl = null;
+    children(info.ds, info.de, function(id, pos, ds, de){
+      if(id === 0x2AD7B1){ var v=0; for(var i=ds;i<de;i++) v=v*256+bytes[i]; if(v>0) scale=v; }
+      if(id === 0x4489) durEl = { pos:pos, ds:ds, de:de };
+    });
+    var durVal = durationMs * 1000000 / scale;
+    if(durEl){
+      var out = new Uint8Array(bytes);
+      var dv = new DataView(out.buffer);
+      if(durEl.de - durEl.ds === 8) dv.setFloat64(durEl.ds, durVal);
+      else if(durEl.de - durEl.ds === 4) dv.setFloat32(durEl.ds, durVal);
+      else return blob;
+      return new Blob([out], { type: blob.type });
+    }
+    /* insert Duration (float64) at the end of Info, growing Info's size */
+    var add = 2 + 1 + 8; /* id 4489 + size 0x88 + 8 bytes */
+    var newInfoSize = info.size + add;
+    var maxForLen = Math.pow(2, 7*info.sizeLen) - 2;
+    if(newInfoSize > maxForLen) return blob;
+    var out2 = new Uint8Array(bytes.length + add);
+    out2.set(bytes.subarray(0, info.de), 0);
+    out2.set(bytes.subarray(info.de), info.de + add);
+    var dv2 = new DataView(out2.buffer);
+    /* rewrite Info size in place, same vint length */
+    var sizePos = info.pos + 4, v2 = newInfoSize;
+    for(var j=info.sizeLen-1;j>=0;j--){ out2[sizePos+j] = v2 % 256; v2 = Math.floor(v2/256); }
+    out2[sizePos] |= (0x80 >> (info.sizeLen - 1));
+    out2[info.de] = 0x44; out2[info.de+1] = 0x89; out2[info.de+2] = 0x88;
+    dv2.setFloat64(info.de + 3, durVal);
+    return new Blob([out2], { type: blob.type });
+  }).catch(function(){ return blob; });
+}
 function setAnswerBlob(blob, source){
   run.currentBlob = blob; run.currentSource = source;
   if(source === "upload"){
@@ -872,9 +953,13 @@ function setAnswerBlob(blob, source){
     tmp.onloadedmetadata = function(){ if(isFinite(tmp.duration)) run.currentDuration = Math.round(tmp.duration); URL.revokeObjectURL(tmp.src); };
     tmp.src = URL.createObjectURL(blob);
   }
-  blobToDataUrl(blob).then(function(url){ run.currentDataUrl = url; });
+  var durMs = source === "record" ? Math.max(1, Date.now() - recStart) : 0;
+  fixWebmDuration(blob, durMs).then(function(fixed){
+    run.currentBlob = fixed;
+    blobToDataUrl(fixed).then(function(url){ run.currentDataUrl = url; });
+    var a = $("ans-audio"); if(a) a.src = URL.createObjectURL(fixed);
+  });
   var zone = $("answer-play"); zone.classList.remove("hidden");
-  var a = $("ans-audio"); a.src = URL.createObjectURL(blob);
   var r = document.querySelector(".recwrap"); if(r) r.classList.add("hidden");
 }
 function pickUpload(){ $("up-file").click(); }
