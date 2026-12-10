@@ -605,13 +605,14 @@ function cleanForSpeech(t){
     .replace(/\s*\n+\s*/g, ". ").replace(/\s{2,}/g, " ").trim();
 }
 function setBubble(text){ var b = $("ex-bubble"); if(b) b.textContent = text; }
+var speechToken = 0;
 function stopSpeechAudio(){
+  speechToken++; /* invalidate any pending playback so it cannot restart */
   var au = $("ex-audio"); if(au){ try{ au.pause(); }catch(e){} }
   if("speechSynthesis" in window){ try{ speechSynthesis.cancel(); }catch(e){} }
   var e = $("examiner"); if(e) e.classList.remove("speaking");
 }
 var currentAudioKey = "";
-var speechToken = 0;
 function speak(text, audioKey){
   currentSpeechText = text; currentAudioKey = audioKey || ""; setBubble(text);
   stopSpeechAudio();
@@ -785,6 +786,7 @@ function showQuestion(){
 }
 function beginAnswer(){
   stopAllTimers();
+  stopSpeechAudio(); /* "I'm ready" (or prep time up) stops the examiner voice */
   var q = run.test.questions[run.qi];
   var canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   $("run-card").innerHTML = questionHead(q) +
